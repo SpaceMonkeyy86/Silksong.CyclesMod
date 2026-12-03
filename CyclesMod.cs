@@ -20,6 +20,7 @@ public partial class CyclesMod : BaseUnityPlugin
     private ConfigEntry<bool> normalizeCycles;
     private ConfigEntry<float> extraLoadTime;
     private ConfigEntry<bool> forceClearMemory;
+    private ConfigEntry<bool> couriersFix;
 
     private TimeManager.TimeControlInstance? timeControl;
 
@@ -44,6 +45,12 @@ public partial class CyclesMod : BaseUnityPlugin
             "Force Clear Memory",
             false,
             "Forces an extra load step which typically desyncs cycles."
+        );
+        couriersFix = Config.Bind(
+            "General",
+            "Couriers RNG Fix",
+            false,
+            "Forces the couriers to give uncompleted deliveries before starting to give repeats."
         );
 
         Harmony harmony = new(Id);
@@ -208,6 +215,50 @@ public partial class CyclesMod : BaseUnityPlugin
         }
 
         return true;
+    }
+
+    [HarmonyTranspiler, HarmonyPatch(typeof(SimpleQuestsShopOwner), nameof(SimpleQuestsShopOwner.GetItems))]
+    private static IEnumerable<CodeInstruction> CouriersFix(IEnumerable<CodeInstruction> instructions)
+    {
+        // runningGenericList.Shuffle() -> ShuffleAndSort(runningGenericList)
+
+        foreach (CodeInstruction instruction in instructions)
+        {
+            if (instruction.opcode == OpCodes.Call && instruction.operand is MethodInfo methodInfo
+                && methodInfo.Name.Contains(nameof(Extensions.Shuffle)))
+            {
+                instruction.operand = ((Delegate)ShuffleAndSort).Method;
+            }
+
+            yield return instruction;
+        }
+
+        static void ShuffleAndSort(List<SimpleQuestsShopOwner.ShopItemInfo> runningGenericList)
+        {
+            runningGenericList.Shuffle();
+
+            if (instance.couriersFix.Value)
+            {
+                List<SimpleQuestsShopOwner.ShopItemInfo> completed = [];
+                List<SimpleQuestsShopOwner.ShopItemInfo> notCompleted = [];
+
+                for (int i = 0; i < runningGenericList.Count; i++)
+                {
+                    if (runningGenericList[i].Quest.IsCompleted)
+                    {
+                        completed.Add(runningGenericList[i]);
+                    }
+                    else
+                    {
+                        notCompleted.Add(runningGenericList[i]);
+                    }
+                }
+
+                runningGenericList.Clear();
+                runningGenericList.AddRange(notCompleted);
+                runningGenericList.AddRange(completed);
+            }
+        }
     }
 
     #region logging
